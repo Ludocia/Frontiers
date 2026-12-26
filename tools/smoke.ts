@@ -91,7 +91,7 @@ async function run(mode: 'headers' | 'pages', port: number, url?: string): Promi
     check(await p.evaluate(() => crossOriginIsolated), 'the page is cross-origin isolated');
     await go(p, 'deck');
     const first = await p.locator('#deck li').allTextContents();
-    check(first.length === 6 && await p.locator('#deck select, #deck input').count() === 0 && first.every(t => !/◀|▶|Copy/.test(t)),
+    check(first.length === 6 && await p.locator('#deck select, #deck input').count() === 0 && first.every(t => !/◀|▶|Start as|Arrives/.test(t)),
       `the first deck is six named companies, with no start or day controls (${first.length})`);
     // The workshop isn't in the menu, and opens only to edit a deck's card
     await p.evaluate(() => { location.hash = 'workshop'; });
@@ -275,8 +275,19 @@ async function run(mode: 'headers' | 'pages', port: number, url?: string): Promi
     await addSample(p, 'Gap Runners Trading');
     check(await p.locator('#deck li').count() === companies && /already has Gap Runners Trading/.test(await p.textContent('#deck-note') ?? ''),
       'a card already in the deck is refused: every card is a different company');
-    await p.waitForFunction(() => [...document.querySelectorAll<HTMLImageElement>('#deck img.deck-front')].every(i => i.complete && i.naturalWidth > 0), null, { timeout: 20000 });
+    await p.waitForFunction(() => [...document.querySelectorAll<HTMLImageElement>('#deck img.deck-image')].every(i => i.complete && i.naturalWidth > 0), null, { timeout: 20000 });
     check(before >= 1 && companies === before + 1, `a card is added to the deck, each shown as its card (${before} → ${companies} companies)`);
+    // Each card shows both sides as one full-size picture: saved (or copied) from the page, it loads as that card again
+    const size = await p.$eval('#deck li:last-child img.deck-image', i => [(i as HTMLImageElement).naturalWidth, (i as HTMLImageElement).naturalHeight]);
+    const [shared] = await Promise.all([p.waitForEvent('download'), p.click('#deck li:last-child a[aria-label^="Save the card"]')]);
+    if (await p.isVisible('#deck-plus')) await p.click('#deck-plus');
+    const sharedFile = join(dir, shared.suggestedFilename());
+    await shared.saveAs(sharedFile);
+    await p.setInputFiles('#deck-file', sharedFile);
+    await p.waitForFunction(() => /already has|Added|Couldn/.test(document.querySelector('#deck-note')?.textContent ?? ''), null, { timeout: 30000 });
+    check(size[0] === 1500 && size[1] === 1050 && /already has Gap Runners Trading/.test(await p.textContent('#deck-note') ?? '')
+      && await p.locator('#deck li:last-child button[aria-label^="Copy the card"]').count() === 1,
+      `each card shows both sides as one picture (${size.join(' × ')}) with Copy card, and the picture saved from the page loads as the card: "${(await p.textContent('#deck-note'))?.slice(0, 200)}" (${shared.suggestedFilename()})`);
     await p.fill('#deck-name', 'Smoke deck');
     const [savedDeck] = await Promise.all([p.waitForEvent('download'), p.click('#save-deck')]);
     await p.click('#deck li:last-child button[aria-label^="Remove"]');

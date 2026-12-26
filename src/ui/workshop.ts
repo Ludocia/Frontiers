@@ -242,34 +242,61 @@ export function initWorkshop(samples: Record<string, string>, sampleDecks: Sampl
   let deckMessage: { text: string; kind: 'ok' | 'error' } | null = null;
   const tell = (text: string, kind: 'ok' | 'error' = 'ok') => { deckMessage = { text, kind }; showDeck(); };
 
-  /** The front of a card, small, for the deck (drawn once per program) */
-  const fronts = new Map<string, Promise<string>>();
-  function front(code: string): Promise<string> {
-    let url = fronts.get(code);
-    if (!url) {
-      url = (async () => {
-        const full = document.createElement('canvas');
-        await Cards.draw(full, code);
-        const small = document.createElement('canvas');
-        small.width = Cards.SIDE / 2.5; small.height = Cards.HEIGHT / 2.5;
-        small.getContext('2d')!.drawImage(full, 0, 0, Cards.SIDE, Cards.HEIGHT, 0, 0, small.width, small.height);
-        return small.toDataURL('image/webp', 0.85);
-      })().catch(() => '');
-      fronts.set(code, url);
+  /**
+   * A card's whole image, both sides, as the PNG that carries its program (drawn once per program):
+   * shown full size on the Deck page, so copying or saving it from the browser gives a card that loads
+   */
+  const images = new Map<string, Promise<{ blob: Blob; url: string } | null>>();
+  function cardImage(code: string): Promise<{ blob: Blob; url: string } | null> {
+    let image = images.get(code);
+    if (!image) {
+      image = (async () => {
+        const c = document.createElement('canvas');
+        await Cards.draw(c, code);
+        const blob = await new Promise<Blob | null>(done => c.toBlob(done, 'image/png'));
+        return blob ? { blob, url: URL.createObjectURL(blob) } : null;
+      })().catch(() => null);
+      images.set(code, image);
     }
-    return url;
+    return image;
+  }
+  /** Lets go of the images of cards no longer in the deck */
+  function forgetImages(): void {
+    const kept = new Set(deck.map(e => e.code));
+    for (const [code, image] of images) if (!kept.has(code)) { images.delete(code); void image.then(i => i && URL.revokeObjectURL(i.url)); }
+  }
+  const cardFile = (code: string) => `${nameOf(code).replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '').toLowerCase() || 'company'}.png`;
+  /** Copies a card's image to the clipboard, to paste into a message or document */
+  async function copyCard(code: string): Promise<void> {
+    try {
+      const image = cardImage(code).then(i => { if (!i) throw new Error('the card could not be drawn'); return i.blob; });
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': image })]);
+      tell(`Copied the card ${nameOf(code)}: paste it into a message or document. Its code is in the picture, so anyone can load it on the Deck page.`);
+    } catch (e) {
+      tell(`Couldn't copy ${nameOf(code)} (${e instanceof Error ? e.message : String(e)}): right-click the card and choose Copy image, or Save card.`, 'error');
+    }
+  }
+  /** Shares a card's image with the device's share sheet, where the browser has one */
+  const canShareFiles = () => typeof navigator.canShare === 'function' && navigator.canShare({ files: [new File([new Blob()], 'card.png', { type: 'image/png' })] });
+  async function shareCard(code: string): Promise<void> {
+    const image = await cardImage(code);
+    if (!image) return;
+    try { await navigator.share({ files: [new File([image.blob], cardFile(code), { type: 'image/png' })], title: nameOf(code) }); }
+    catch (e) { if (!(e instanceof DOMException && e.name === 'AbortError')) tell(`Couldn't share ${nameOf(code)}: right-click the card and choose Copy image instead.`, 'error'); }
   }
 
   function showDeck(): void {
     keepDeck();
+    forgetImages();
     $('deck').replaceChildren(...deck.map((e, i) => {
       const code = e.code;
       const li = document.createElement('li');
       li.className = 'deck-card';
       li.style.setProperty('--company', FLEET_COLOURS[i]);
       const img = document.createElement('img');
-      img.className = 'deck-front'; img.alt = `The card ${nameOf(code)}`;
-      void front(code).then(url => { if (url) img.src = url; });
+      img.className = 'deck-image'; img.alt = `The card ${nameOf(code)}, front and back`;
+      img.title = 'Both sides of the card, with its program in the code strip: copy or save the picture to share the company';
+      void cardImage(code).then(i => { if (i) img.src = i.url; });
       const head = document.createElement('div');
       head.className = 'deck-head';
       const sw = document.createElement('span');
@@ -296,7 +323,16 @@ export function initWorkshop(samples: Record<string, string>, sampleDecks: Sampl
       // While a game plays, any card can join it now as a new company
       if (live?.open()) tools.append(button('Launch now', `Launch ${nameOf(code)} into the game now`,
         () => live.launch({ name: nameOf(code), code, start: startOf(code), day: 0 }, e.id), !!problems(code).errors[0]));
-      li.append(img, head, tools);
+      const share = document.createElement('div');
+      share.className = 'deck-tools deck-share';
+      share.append(button('Copy card', `Copy the card ${nameOf(code)} to paste it elsewhere`, () => void copyCard(code)));
+      if (canShareFiles()) share.append(button('Share…', `Share the card ${nameOf(code)}`, () => void shareCard(code)));
+      const save = document.createElement('a');
+      save.className = 'button'; save.textContent = 'Save card'; save.setAttribute('aria-label', `Save the card ${nameOf(code)} as a picture`);
+      save.download = cardFile(code);
+      void cardImage(code).then(i => { if (i) save.href = i.url; });
+      share.append(save);
+      li.append(img, head, tools, share);
       // Replace's choices: a card from the player's computer, or a sample
       if (choosing === e.id) {
         const box = document.createElement('div');
